@@ -1,0 +1,57 @@
+{
+ "schema": 2,
+ "student": "unset",
+ "email": "leo1180401@gmail.com",
+ "head": "7cfd17fdfb11e7408a8ad4ab4230635d0240f4c8",
+ "base": "5be40a009b878b4fb385b9b5e219eb03630f3d36",
+ "upstream": "f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594",
+ "files": [
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/DataBus.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/Execute.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionDecode.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/WriteBack.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Multiplier.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CPU.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/Clint.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/CPU.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Fetch.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Hazard.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Stage.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteChecker.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteMaster.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteSlave.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteXbar.scala",
+  "5-soc/src/main/scala/mycpu/soc/Vga.scala",
+  "software/programs/quiz-arith/routines.S",
+  "software/programs/quiz-enc/routines.S",
+  "software/programs/quiz-nn/routines.S",
+  "software/programs/quiz-sine/routines.S"
+ ],
+ "change_sha256": "e5edf30fa3382a38e37f56450145d879a8c0a6217120f9f93ac7967ee65d9eea",
+ "questions": [
+  {
+   "file": "software/programs/quiz-sine/routines.S",
+   "line": 23,
+   "exercise": null,
+   "quote": "    srli    a0, a0, 16",
+   "prompt": "Which registers does this instruction read and write here, and which rule of the calling convention must the routine keep around it?",
+   "answer": "In quiz_f32_to_bf16, the preceding add instructions use t1 (0x7fff) and t0 (bit 16 of the original input) to round the value in a0. The final srli reads a0 and writes a0, moving the rounded high 16 bits into the low 16 bits and zero-filling the upper half. The routine returns the result in a0 with ret. The registers a0, t0, and t1 are caller-saved. The routine must preserve s0-s11 and return with sp unchanged."
+  },
+  {
+   "file": "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+   "line": 65,
+   "exercise": "1.1",
+   "quote": "  io.next_pc    := Mux(io.redirect.valid, io.redirect.bits, io.pc_plus4)",
+   "prompt": "What does this line decide, and in which clock cycle does its value matter? Name a signal that reads it.",
+   "answer": "The Mux computes io.next_pc in the current cycle. If io.redirect.valid is true, it selects the target io.redirect.bits. Otherwise it selects the sequential address io.pc_plus4. The assignment pc := io.next_pc reads that value in the same cycle when io.commit is true, and the PC register takes it at the next rising clock edge. If io.commit is false, pc holds its current value."
+  }
+ ],
+ "answered_at": "2026-12-15T21:11:28+0800"
+}
