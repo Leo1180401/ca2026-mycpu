@@ -93,7 +93,26 @@ class Clint(tickDivisor: Int = 1) extends Module {
   // timer interrupt is pending, from the two 64-bit registers alone, so it needs no acknowledge
   // (handout §T3.5; bootcamp 2.4 for `Cat` and bit ranges; Privileged spec §3.2.1, "Machine
   // Timer Registers", for when the interrupt is pending).
-  ?
+
+  // mtimecmp 是到期時間。寫入哪一半，就替換哪一半並保留另一半。
+  // 沒有寫入 mtimecmp 時，保留原值。
+  mtimecmp := MuxCase(mtimecmp, Seq(
+    (write && at(MtimecmpLo)) -> Cat(mtimecmp(63, 32), wdata),
+    (write && at(MtimecmpHi)) -> Cat(wdata, mtimecmp(31, 0))
+  ))
+
+  // 先算出套用這拍 store 後的完整 64-bit 時間值。
+  val mtimeAfterWrite = MuxCase(mtime, Seq(
+    (write && at(MtimeLo)) -> Cat(mtime(63, 32), wdata),
+    (write && at(MtimeHi)) -> Cat(wdata, mtime(31, 0))
+  ))
+
+  // 如果這拍也有 tick，就在套用 store 後的值上加 1。
+  // 對完整 64-bit 值加 1，低半部的進位才能傳到高半部。
+  mtime := Mux(tick, mtimeAfterWrite + 1.U, mtimeAfterWrite)
+
+  // 目前時間一旦達到或超過到期時間，計時器中斷就維持在待處理狀態。
+  io.mtip := mtime >= mtimecmp
 }
 
 object Clint {

@@ -146,8 +146,41 @@ object CPU {
     // The golden model reports the one it meets first as it processes the instruction step by step
     // (bootcamp riscv/DESIGN.md), and co-simulation compares the cause: an earlier stage wins
     // below, and within a stage the order is yours to get right (handout §T1.7).
-    ?
 
+    // 1.9 的工作是收集各個 stage 回報的狀況，判斷這條指令是否需要停機，並選出要回報的原因。
+    // stage_cause 是一組 四格的組合邏輯訊號，依序接收 Fetch、Decode、Execute、MemoryAccess ，每格用來回報一個 CPU stage 發現的停機原因。
+    // 每格都是組合邏輯訊號，當該 stage 沒有發現停機原因時回報 Running。
+
+    // "Fetch"：指令埠收到有效的錯誤回覆時，回報 BadAddress。
+    stage_cause(0) := Mux(fetch.io.fetch_fault, HaltCause.BadAddress, HaltCause.Running)
+
+    // Decode：先檢查指令字是否合法，再辨認 ecall 和 ebreak。
+    // ecall 和 ebreak 是合法指令，在 T1 執行時會讓 CPU 停機。
+    stage_cause(1) := HaltCause.Running
+    when(!d.legal){
+      stage_cause(1) := HaltCause.Illegal
+    }.elsewhen(d.ecall){
+      stage_cause(1) := HaltCause.Ecall
+    }.elsewhen(d.ebreak){
+      stage_cause(1) := HaltCause.Ebreak
+    }
+
+    // Execute：只有真的要跳轉，而且目標位址未對齊時，才回報 Misaligned。
+    // 分支條件不成立時，CPU 繼續執行 PC + 4 的指令。
+    stage_cause(2) := Mux(target_misaligned, HaltCause.Misaligned, HaltCause.Running)
+
+    // MemoryAccess：先檢查 load/store 位址是否依存取大小對齊。
+    // 未對齊時回報 Misaligned，並且不發出資料請求。
+    // 收到有效的存取錯誤回覆時，回報 BadAddress。
+    stage_cause(3) := HaltCause.Running
+    when(memory.io.misaligned){
+      stage_cause(3) := HaltCause.Misaligned
+    }.elsewhen(memory.io.fault){
+      stage_cause(3) := HaltCause.BadAddress
+    }
+
+    // PriorityMux：由第 0 格到第 3 格選出第一個非 Running 的停機原因。
+    // 四格都是 Running 時，整體結果也是 Running。
     // the cause of the first stage that has one (the last stage's, `Running` or not, if none before it has)
     PriorityMux(stage_cause.map(_ =/= HaltCause.Running), stage_cause)
   }
@@ -181,7 +214,50 @@ object CPU {
     // meaning that `TrapRetire` (common/Sim.scala) and the bootcamp's `riscv.RetireInfo` give the
     // fields. The golden model compares every field of every record; the stages report most of
     // them already (handout §T1.7).
-    ?
+
+    // 1.10 要做的是組出 retire record，也就是 CPU 對外回報「這條指令完成時發生了什麼」的紀錄。
+
+    // 正常執行時，將 Fetch 選好的下一個 PC 記入 retire record。
+    // Fetch 會依 redirect.valid 選擇跳轉目標或 PC + 4。
+    // 指令造成停機時，r.nextPc 保留上方預設的目前 PC。
+
+    // 執行 addi → !halts 為真，把 Fetch 算好的 0x80000004 填進 r.nextPc。
+    // 執行 ecall 而停機 → !halts 為假，跳過這段，`r.nextPc` 保留上方預設的 0x80000000。
+    // r.nextPc 為試會讀的紀錄欄位。填這欄只是回報結果。真正更新 PC 暫存器的動作由 Fetch 負責，`commit` 為真時才更新。
+    r.nextPc        := fetch.io.pc
+
+    // 只有不會造成停機的指令，才覆蓋正常執行的結果。
+    when(!halts){
+
+      // 記下 Fetch 已選好的下一個 PC，也就是 PC + 4 或跳轉目標。
+      r.nextPc      := fetch.io.next_pc
+
+      // 記下實際寫入的暫存器編號。沒有寫回時，WriteBack 會回報 0。
+      r.rd          := write_back.io.retire_rd
+
+      // 記下實際寫入暫存器的值。沒有寫回時，WriteBack 會回報 0。
+      r.rdValue     := write_back.io.retire_value
+
+      // 記下實際寫入暫存器的值。沒有寫回時，WriteBack 會回報 0。
+      r.mem.valid   := memory.io.access
+
+      // 有資料存取時才填寫明細。其他情況保留初始化時的零值。
+      when(memory.io.access){
+        // 記下 ALU 算出的 byte 位址，也就是基底暫存器的值加上 offset。
+        r.mem.bits.addr   := alu_result
+
+        // 記下讀寫方向。store 是 true，load 是 false。
+        r.mem.bits.write  := d.store
+
+        // 記下這次存取的大小，單位是 byte，可能是 1、2 或 4。
+        r.mem.bits.bytes  := memory.io.access_bytes
+
+        // 記下實際讀寫的 bytes。窄 load 的符號延伸結果則由 rdValue 記錄。
+        r.mem.bits.data   := memory.io.access_data
+      }
+    }
+
+    // 回傳整筆紀錄，供外層 CPU 接到 io.retire.bits。
     r
   }
 }

@@ -81,9 +81,15 @@ class InstructionDecode extends Module {
   // ("Zifencei") says which fields of the word make it a FENCE.I and what to do with the others.
   // `is_kind(k)`: the word is an instruction of kind `k`. Mind what the table's fields hold for a
   // word that it does not cover (bootcamp 5.3; handout §T1.6).
-  val is_fence_i = ?
-  d.legal := ?
-  def is_kind(k: Kind.Type): Bool = ?
+
+  // is_fence_i 辨認 FENCE.I。 io.inst(6, 0) 切出 opcode，`io.inst(14, 12)` 切出 funct3。`===` 是 Chisel 的硬體相等比較，`.U` 把數字寫成無號硬體常數。兩段都符合，`&&` 才會得到 true。其他位元沒有參與比較，所以保留欄位放了值也不影響辨認。
+  val is_fence_i = (io.inst(6, 0) === 0x0f.U) && (io.inst(14, 12) === 1.U)
+
+  // d.legal 決定 T1 接不接受這條指令。 || 表示任一條件成立即可。原本的 Bootcamp 表格認得的指令可以通過，額外辨認出的 FENCE.I 也可以通過。
+  d.legal := ctrl.legal || is_fence_i
+
+  // is_kind(k) 判斷 Bootcamp 表格認出的指令屬於哪一類。 例如下面的 d.load := is_kind(Kind.Load) 會問「原表有認出這條指令，而且分類是 Load 嗎？」這裡用 ctrl.legal 確認原表有命中，才採用 ctrl.kind。
+  def is_kind(k: Kind.Type): Bool = ctrl.legal && (ctrl.kind === k)
 
   d.load   := is_kind(Kind.Load)
   d.store  := is_kind(Kind.Store)
@@ -94,5 +100,7 @@ class InstructionDecode extends Module {
   d.ebreak := is_kind(Kind.Ebreak)
 
   d.rd_write  := is_kind(Kind.Alu) || d.load || d.jal || d.jalr
-  d.rd_source := Mux(d.load, RdSource.Load, Mux(d.jal, RdSource.Link, RdSource.Alu))
+
+  // 內層Mux的判斷條件要從d.jal，改成d.jal || d.jalr
+  d.rd_source := Mux(d.load, RdSource.Load, Mux(d.jal || d.jalr, RdSource.Link, RdSource.Alu))
 }

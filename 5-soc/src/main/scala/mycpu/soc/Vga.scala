@@ -174,7 +174,30 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
   // begins. `vblank_start` is high in the one cycle, a `tick` cycle, whose step takes the scan
   // out of the last pixel of the last visible line (VESA 640x480@60 timing; bootcamp 2.4 for
   // counters and widths; handout §T5.6).
-  ?
+
+  // h：目前在這一列的第幾個位置，從 0 數到 799。
+  // v：目前在這一幀的第幾列，從 0 數到 524。
+  // tick：這個時鐘週期結束時，要前進一個像素位置。 預設每兩個時鐘週期來一次。
+  // h_active、v_active：目前的欄和列是否在可見範圍內。
+  // hsync、vsync：水平、垂直同步訊號。在表中的同步區段拉低，其餘時間保持高。
+  // vblank_start：進入垂直消隱的單拍事件。掃描從 (799, 479) 前進到 (0, 480) 的那拍觸發。
+
+  val line_end = h === (HTotal - 1).U
+  when(tick){
+    when(line_end){
+      h := 0.U
+      v := Mux(v === (VTotal - 1).U, 0.U, v + 1.U)
+    }.otherwise{
+      h := h + 1.U
+    }
+  }
+
+  h_active := h < HVisible.U
+  v_active := v < VVisible.U
+  hsync    := !(((HVisible + HFront).U <= h) && (h < (HVisible + HFront + HSync).U))
+  vsync    := !(((VVisible + VFront).U <= v) && (v < (VVisible + VFront + VSync).U))
+  vblank_start := tick && line_end && (v === (VVisible - 1).U)
+
 
   // The picture's pipeline stage. The framebuffer memory is read once per pixel, in the cycle
   // with `tick`, for the pixel at (`h`, `v`), and the word read is registered in `pixel_word`
@@ -192,7 +215,43 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
   // pixel's 4 bits. `io.video.hsync`, `vsync`, `active`, `x` and `y` describe the same pixel as
   // `pixel_index`: every output has the picture's pipeline depth, in every line, the first and
   // the last column included (bootcamp 2.4 for registers with an enable; handout §T5.7).
-  ?
+
+  // 5.7 知道掃到哪裡之後，怎麼找出那個像素的顏色？
+  // 5.6 的 h、v 告訴我們 VGA 現在掃到螢幕上的哪個位置。
+  // 5.7 要沿著這個座標找到 framebuffer 裡的資料，取出像素的 4-bit 顏色索引，再讓它和輸出座標、同步訊號對齊。
+
+  // 同一個 framebuffer 像素會顯示成螢幕上的 4×4 區塊。
+  // 螢幕座標右移 2 位，也就是整數除以 4，得到 framebuffer 座標。
+  val fb_x    = h >> 2
+  val fb_y    = v >> 2
+
+  // 每個 word 存 8 個像素。先算這一列的起始 word，
+  // 再加上欄座標除以 8 的商(>> 3)，找到這個像素所在的 word。
+  val fb_word = fb_y * WordsPerLine.U + (fb_x >>3)
+
+  // 除以 8 的餘數就是 word 內的 lane 編號，取 fb_x 的最低 3 bits。
+  val fb_lane = fb_x(2, 0)
+
+  // 每個 tick 從目前顯示的 buffer 讀出整個 word，
+  // 並在同一個時鐘邊緣記住要取哪一個 lane。
+  when(tick){
+    pixel_word := framebuffer.read(buffer_addr(front, fb_word))
+    pixel_lane := fb_lane
+  }
+
+  // 每個 lane 占 4 bits。右移 pixel_lane × 4 位，
+  // 把目標 lane 移到最低 4 bits，再取出它的調色盤索引。
+  pixel_index     := (pixel_word >> (pixel_lane << 2))(3, 0)
+
+  // 座標、可見旗標與同步訊號也在同一個 tick 暫存一級，
+  // 讓它們和 pixel_index 描述同一個螢幕像素。
+  io.video.x      := RegEnable(h, 0.U(h.getWidth.W), tick)
+  io.video.y      := RegEnable(v, 0.U(v.getWidth.W), tick)
+  io.video.active := RegEnable(h_active && v_active, false.B, tick)
+
+  // VGA 同步脈衝為低(false.B)有效，所以重置時先輸出高電位(true.B)。
+  io.video.hsync  := RegEnable(hsync, true.B, tick)
+  io.video.vsync  := RegEnable(vsync, true.B, tick)
 
   // The negative-test knob: the picture alone goes through `pixelShift` more registers.
   val shown_index = (0 until pixelShift).foldLeft(pixel_index)((index, _) => RegEnable(index, 0.U, tick))
@@ -242,5 +301,33 @@ class Vga(pixelDiv: Int = 2, pixelShift: Int = 0, mutant: Option[String] = None)
   // takes effect in the cycle with `vblank_start` and at no other time: the other buffer becomes
   // the front buffer, `swap_count` counts it, and the request is forgotten. A request written in
   // that same cycle is not lost: it is still pending afterwards (handout §T5.8).
-  ?
+
+  // 5.8 等這幀掃完，再切換到新畫面
+  // 5.7 會用 buffer_addr(front, fb_word) 從目前顯示的 buffer 讀像素。
+  // 5.8 要決定的是：什麼時候可以改 front，讓 VGA 開始讀另一份畫面？
+
+  // front：目前顯示哪個 buffer。false 選 buffer 0，true 選 buffer 1。
+  // swap_pending：有沒有尚未執行的換圖請求。
+  // ctrl_write：CPU 這拍是否寫入 CTRL 暫存器。
+  // CtrlSwap：CTRL 裡換圖請求的位元編號，值是 1。
+  // vblank_start：5.6 算出的單拍事件，表示即將進入垂直消隱。
+  // swap_count：已經實際切換 buffer 的次數。
+
+  // CPU 寫入 CTRL 且把 swap bit 設成 1，表示這拍收到新的換圖請求。
+  val swap_requested = ctrl_write && req.bits.wdata(CtrlSwap)
+
+  // 只有先前已記下的請求，才會在這拍進入垂直消隱時執行。
+  val do_swap        = swap_pending && vblank_start
+
+  when(do_swap){
+    // 在 buffer 0 (true)和 buffer 1 (false)之間切換。
+    front      := !front
+
+    // 只有真的切換時，才把換圖次數加 1。
+    swap_count := swap_count + 1.U
+  }
+
+  // 舊請求還沒執行 (swap_pending && !do_swap) 就繼續保留，這拍有新請求 (swap_requested) 也要記下來。
+  // 即使同一拍執行了舊請求，新請求仍會留到下次垂直消隱。
+  swap_pending := (swap_pending && !do_swap) || swap_requested
 }

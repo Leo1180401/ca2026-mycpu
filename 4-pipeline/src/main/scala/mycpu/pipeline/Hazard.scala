@@ -74,5 +74,40 @@ class HazardUnit(variant: Variant) extends RawModule {
   // ahead of the consumer, the producer in MEM two. It must not stall for an operand that the
   // variant can forward in time, since the stall counts of `HazardSpec` are exact. `reads(p)` says
   // that the instruction depends on producer `p` (bootcamp 5.7, `Forward`; handout §T4.2).
-  ?
+
+  // 4.2 要做的是怎麼判斷該發出停等訊號 io.stall。判斷的位置在 ID。當 ID 裡的指令需要某個暫存器的值，CPU 要看前面的指令能不能及時提供它。
+
+  // io.id.valid   : ID 裡是否有一條有效指令。空拍本身無須等待操作數
+  // io.ex、io.mem : 目前位於 EX、MEM 的較早指令。它們可能產生 ID 所需的結果
+  // reads(io.ex)  : ID 是否需要 EX 裡那條指令要寫的暫存器。原本的函式已檢查來源暫存器是否真的被用到、前面的指令是否真的會寫，以及目的是否為 x0
+  // late          : 結果只能走 MEM/WB 轉送，例如 lw 讀到的資料。lw 在 EX 算出的值是位址
+  // waits         : MEM 正在等存取回覆，這筆結果下一拍還到不了 WB
+  // io.id.early   : 這條指令需要在 ID 當拍取得操作數，例如 EarlyBranch 版本提早處理的 branch 或 jalr
+
+  // Stall 版本在 ID 從暫存器檔取得操作數，要等較早的指令進入 WB。
+  // io.id.valid 確認 ID 裡有有效指令，空拍不用等。
+  // reads(io.ex) 和 reads(io.mem) 分別檢查 ID 是否需要該階段的結果。
+  // 只要其中一個結果還沒寫回，就讓 ID 裡的指令留在原地。
+  // Stall 版本：只要 EX 或 MEM 有相依的結果，就需要等待。
+  val stall = reads(io.ex) || reads(io.mem)
+
+  // Forward 版本：只在無法及時轉送資料時等待。
+  forward := (
+    (reads(io.ex) && io.ex.late) ||
+    (reads(io.mem) && io.mem.late && io.mem.waits)
+  )
+
+  // EarlyBranch 版本：分支或 jalr 在 ID 就需要操作數。
+  // EX 的結果尚未產生，MEM 的 late 結果也還不能轉送。
+  val earlyStall = reads(io.ex) || (reads(io.mem) && io.mem.late)
+
+  // 根據 CPU 的架構選擇對應的停等條件。
+  val waitForOperand = variant match {
+    case Variant.Stall       => stall
+    case Variant.Forward     => forward
+    case Variant.EarlyBranch => Mux(io.id.early, earlyStall, forward)
+  }
+
+  // 只有 ID 裡存在有效指令時，才需要判斷資料相依。
+  io.stall := io.id.valid && waitForOperand
 }

@@ -131,10 +131,16 @@ class Divider(val latency: Int = Divider.DIV_LATENCY, mutant: Option[String] = N
   // without a division, and `special_quotient` and `special_remainder` are the results it gives
   // (Unprivileged spec, "M" extension, division operations and the table of their special
   // cases; handout §T2.3).
-  val overflow          = ?
+
+  // overflow 這是有號運算，而且原始被除數是 (-2)^ 31、除數是 -1。
+  val overflow          = (quotient === "h80000000".U(32.W)) && (divisor === "hFFFFFFFF".U(32.W)) && is_signed
   val is_special        = divide_by_zero || overflow
-  val special_quotient  = ?
-  val special_remainder = ?
+
+  // 除以零時，商的 32 個 bits 全設為 1。有號溢位時，商回傳原始被除數。
+  val special_quotient  = Mux(divide_by_zero, "hFFFFFFFF".U(32.W), quotient)
+
+  // 除以零時，餘數回傳原始被除數。有號溢位時，餘數為 0。
+  val special_remainder = Mux(divide_by_zero, quotient, 0.U(32.W))
   val special_result    = Mux(wants_remainder, special_remainder, special_quotient)
 
   when(state === DivState.Setup) {
@@ -149,7 +155,24 @@ class Divider(val latency: Int = Divider.DIV_LATENCY, mutant: Option[String] = N
   // the operation returns (the quotient or the remainder) must be negated afterwards. Signed
   // division rounds toward zero, and dividend = divisor x quotient + remainder holds
   // (Unprivileged spec, "M" extension; bootcamp 2.4 and 2.7 for two's complement).
-  ?
+
+  // 讓同一個除法器也能處理負數，以及除以零、有號溢位這兩種特殊情況。
+  // 準備除法的輸入，並先記下最後的結果要不要取負。你在 T2.3 寫的直式除法只處理無號數，所以這一拍先把負數轉成大小，讓下一拍可以用同一套迭代。
+  // 先判斷原始運算元是不是負數
+  // Setup 時，quotient 還裝著原始被除數。
+  // 只有有號運算才用 bit 31 判斷正負。
+  val dividendNegative = is_signed && quotient(31)
+  val divisorNegative  = is_signed && divisor(31)
+
+  when(state === DivState.Setup) {
+    // 先將負的運算元取負，讓後續迭代用無號大小做除法。
+    quotient        := Mux(dividendNegative, 0.U(32.W) - quotient, quotient)
+    divisor         := Mux(divisorNegative, 0.U(32.W) - divisor, divisor)
+
+    // 餘數的符號跟被除數。商在兩個運算元異號時取負。
+    // 用暫存器保留這個決定，等迭代完成後再套用。
+    negate_result   := Mux(wants_remainder, dividendNegative, dividendNegative =/= divisorNegative)
+  }
 
   // The iterations. Invariant, before and after each one: `remainder` and the top bits of
   // `quotient` are what is left of the dividend, the low `count` bits of `quotient` are the
@@ -163,15 +186,56 @@ class Divider(val latency: Int = Divider.DIV_LATENCY, mutant: Option[String] = N
   // finds the next quotient bit and keeps the invariant above. `last_step` is high in the cycle
   // that completes the 32nd iteration (bootcamp 2.4 for widths, 2.7 for a datapath under a state
   // machine; handout §T2.3).
-  ?
 
-  val unsigned_result = Mux(wants_remainder, remainder, quotient)
+  // 除法器做二進位直式除法，會重複使用同一組比較電路與減法電路，從最高位開始，一輪決定一個商的 bit。算完 32 輪，才得到完整的商和餘數。
+
+  // 拉下被除數的下一個 bit，接到部分餘數的最低位。
+  val shiftedRemainder = Cat(remainder, quotient(31))
+
+  // fits 判斷暫時餘數夠不夠減掉一次除數。用 >= 是因為剛好相等也可以減，例如 3 ≥ 3，商 bit 應是 1。
+  val fits             = shiftedRemainder >= divisor
+
+  // difference 是試減的結果。接下來只有 fits 為真時，才把它存進餘數暫存器。
+  val difference       = (shiftedRemainder - divisor)(31, 0)
+
+  // 完成一輪時，接上新的商 bit，並留下下一輪要用的餘數。
+  def commitStep(stepFits: Bool, stepDifference: UInt): Unit = {
+    quotient  := Cat(quotient(30, 0), stepFits)
+    remainder := Mux(stepFits, stepDifference, shiftedRemainder(31, 0))
+
+    // 這拍開始前已完成 31 輪，這拍就是第 32 輪。
+    count     := count + 1.U
+    last_step := count === 31.U
+  }
+
+  // 在 Iterate 狀態依版本執行一拍或兩拍的迭代。
+  when(state === DivState.Iterate){
+    if (twoCycle) {
+      when(!commit_phase) {
+        // 第一拍存下試減結果。
+        trial_fits       := fits
+        trial_difference := difference
+        commit_phase     := true.B
+      }.otherwise {
+        // 第二拍：用存下的結果更新商、餘數與計數
+        commitStep(trial_fits, trial_difference)
+        commit_phase := false.B
+      }
+    } else {
+      // 34-cycle 版本在同一拍試減並完成這一輪。
+      commitStep(fits, difference)
+    }
+  }
+
+  val unsigned_result  = Mux(wants_remainder, remainder, quotient)
   // [CA26: Exercise 2.4] Special cases and signs
   // Contract: the result of the operation, from the unsigned result of the iterations and the
   // sign decided in the setup cycle.
-  val signed_result = ?
+
+  // 迭代完成後，依 Setup 記下的旗標決定是否將結果取負。
+  val signed_result = Mux(negate_result, 0.U(32.W) - unsigned_result, unsigned_result)
   val result        = if (mutant.contains("no-sign-fix")) unsigned_result else signed_result
-  io.resp.bits := Mux(state === DivState.Setup, special_result, result)
+  io.resp.bits      := Mux(state === DivState.Setup, special_result, result)
 
   // [CA26: Exercise 2.5] Handshake, state transitions and kill
   // Contract: drive `req.ready`, `busy` and `resp.valid` and move `state` as the class comment
@@ -180,7 +244,32 @@ class Divider(val latency: Int = Divider.DIV_LATENCY, mutant: Option[String] = N
   // one cycle and presents `result`. In a cycle with `kill` nothing is accepted, nothing is
   // answered, and the next state is `Idle` (bootcamp 2.6 for `Decoupled` and `Valid`, 2.7 for
   // state machines; handout §T2.4).
-  ?
+
+  io.req.ready  := (state === DivState.Idle) && !io.kill
+  io.busy       := (state =/= DivState.Idle)
+  io.resp.valid := !io.kill && ((state === DivState.Finish) || (state === DivState.Setup) && is_special)
+  when(io.kill) {
+    state := DivState.Idle
+  }.otherwise {
+    switch(state) {
+      is(DivState.Idle) {
+        when(io.req.fire) {
+          state := DivState.Setup
+        }
+      }
+      is(DivState.Setup) {
+        state := Mux(is_special, DivState.Idle, DivState.Iterate)
+      }
+      is(DivState.Iterate){
+        when(last_step){
+          state := DivState.Finish
+        }
+      }
+      is(DivState.Finish){
+        state := DivState.Idle
+      }
+    }
+  }
 }
 
 object Divider {

@@ -53,6 +53,22 @@ class Axi4LiteChecker(maxOutstanding: Int = 1) extends Module {
   // of it is wrong: find it with the specs and a waveform, fix it, and explain the fix in your
   // report (which run showed it, in which cycle and signal, and why the fix is right).
 
+  // VALID 要維持：你已經說「我有東西要送」，對方還沒收，就要繼續舉著 valid。
+  // 傳送內容要穩定：等待期間，地址、資料或回覆碼都要維持原值，直到握手完成。
+  // R 必須有先前的 AR：有讀取位址完成握手，之後才會有對應的讀取回覆。
+  // B 必須有先前的 AW 和 W：寫入位址和寫入資料都已經被接收，之後才能回覆寫入結果。
+  // 在途交易數不能超過上限：已經開始、還沒完成回覆的交易，要按這個介面允許的數量來追蹤。
+
+  // name："通道名稱，例如 "AW"，用在錯誤訊息裡。"
+  // channel：現在正在檢查的通道，裡面有 valid、ready 和 bits。
+  // channel.bits：這條通道正在傳的內容。AW 是位址，W 是資料與遮罩，B 是回覆碼。
+  // waiting：上一拍有沒有 valid = 1、ready = 0。因為用了 RegNext，這拍讀到的是上拍的狀態。
+  // stable：這拍是否符合「等待時內容要穩定」的規則。若上拍在等，這拍的 bits 就要等於上拍的 bits。
+
+  // reads：已收到 AR，還沒完成 R 回覆的筆數；AR.fire 時增加，R.fire 時減少
+  // addresses：已收到 AW，還沒完成 B 回覆的筆數；AW.fire 時增加，B.fire 時減少
+  // datas：已收到 W，還沒完成 B 回覆的筆數；W.fire 時增加，B.fire 時減少
+
   /** Rules 1 and 2 on one channel. */
   private def handshake[T <: Data](name: String, channel: DecoupledIO[T]): Unit = {
     val waiting = RegNext(channel.valid && !channel.ready, false.B)
@@ -84,7 +100,13 @@ class Axi4LiteChecker(maxOutstanding: Int = 1) extends Module {
   val b_fire         = io.axi.b.fire
   val reads_next     = reads + io.axi.ar.fire - r_counted
   val addresses_next = addresses + io.axi.aw.fire - (b_fire && addresses =/= 0.U)
-  val datas_next = datas + io.axi.w.fire - (io.axi.b.valid && datas =/= 0.U)
+
+  // val datas_next = datas + io.axi.w.fire - (io.axi.b.valid && datas =/= 0.U)
+  // 原本看到 BVALID 就扣，導致 B 等到下一拍時，檢查器找不到先前的 W 紀錄。改用 b_fire 後，會等到 Master 真正接收 B，才把這筆交易從計數裡移除。
+  // datas 記錄已完成 W 握手、但尚未完成 B 回覆的筆數。
+  // BVALID 為 1、BREADY 為 0 時，回覆仍在等待，要保留這筆 W 的紀錄。
+  // 等 B 完成握手後，才和 addresses 一樣扣掉對應的在途紀錄。
+  val datas_next = datas + io.axi.w.fire - (b_fire && datas =/= 0.U)
   reads     := reads_next
   addresses := addresses_next
   datas     := datas_next

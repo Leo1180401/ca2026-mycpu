@@ -84,7 +84,68 @@ class Fetch(resetPc: Long, depth: Int) extends Module {
   // response port, and after a redirect exactly the responses of the requests accepted up to and
   // including that cycle are dropped, whenever they arrive. Responses come in the order of the
   // requests (handout §T4.6; bootcamp 2.6 for `Decoupled`).
-  ?
+
+  // 4.8 把 IF 做成一個能預取、等待回覆，而且跳轉後能辨認舊回覆的單元。 它要解決兩個問題：
+  // 1. 記憶體可能晚幾拍才回覆。 IF 可以先提出後續的取指請求，但要替每一筆回覆預留空間。
+  // 2. 等待期間，CPU 可能改變取指方向。 4.3 會通知 IF 重新取指。4.8 要清掉已經抓回來的舊指令，也要處理那些已送出、還在路上的舊請求。
+
+  // 佇列裡已經有的指令，加上已接受、尚未回覆的取指請求。
+  // 每筆在途請求都要預留一格，確保回覆到達時放得下。
+  // +& 保留加法的進位，讓總數能正確和 depth 比較。
+  val used                 = outstanding +& queue.io.count
+
+  // CPU 允許取指，且至少還有一格可以預留，才提出新請求。
+  // 用這拍開始時的計數判斷，讓 req.valid 獨立於當拍的記憶體回覆。
+  req.valid               := io.active && (used < depth.U)
+
+  // 從目前的 outstanding 算出這拍結束後還有幾筆請求在等。
+  // req.fire 表示新請求被接受，要加 1；resp.valid 表示收到回覆，要減 1。
+  // .asUInt 把 Bool 轉成 0 或 1。如果兩件事同拍發生，總數維持不變。
+  // 即使回覆屬於舊路徑、稍後會被丟掉，收到時仍要從在途計數扣除。
+  // 計算本拍結束後，還有多少筆請求尚未收到回覆。
+  in_flight := outstanding + req.fire.asUInt - resp.valid.asUInt
+
+  // 記憶體有回覆、沒有重新取指，而且沒有舊路徑的回覆待丟棄，
+  // 才能將本次回覆放入 Queue，交給後面的 ID 階段。
+  keep := resp.valid && !flush && (dropping === 0.U)
+
+  // 將本拍計算出的在途請求數量，保存到下一拍。
+  outstanding := in_flight
+
+  // 如果發生跳轉、Trap、MRET 或 fence.i，
+  // 需要重新指定取指位址，並處理舊路徑的請求。
+  when(flush) {
+
+    // 下一次取指從新的目標位址開始。
+    pc := io.redirect.bits
+
+    // 下一筆應該保留的指令也屬於新的目標位址。
+    expected_pc := io.redirect.bits
+
+    // 本拍結束後仍在途的請求全部屬於舊路徑，
+    // 未來收到這些回覆時必須依序丟棄。
+    dropping := in_flight
+
+  }.otherwise {
+
+    // 只有記憶體真正接受取指請求，才前進到下一個位址。
+    when(req.fire) {
+      pc := pc + 4.U
+    }
+
+    // 只有成功保留一筆有效回覆，
+    // 才更新下一筆有效回覆所對應的位址。
+    when(keep) {
+      expected_pc := expected_pc + 4.U
+    }
+
+    // 如果還有舊路徑的回覆需要丟棄，
+    // 每收到一筆，就將剩餘數量減一。
+    when(resp.valid && (dropping =/= 0.U)) {
+      dropping := dropping - 1.U
+    }
+  }
+
 
   queue.io.enq.valid      := keep
   queue.io.enq.bits.pc    := expected_pc

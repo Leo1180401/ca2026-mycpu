@@ -110,7 +110,27 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
   // same cycle. The slave may take AW before W, W before AW, or both together. All `VALID`s are
   // low while `live` is low (AMBA AXI4-Lite spec §A3.2.1 and §A3.3.1; bootcamp 3.2_interlude
   // (Decoupled); handout §T5.1).
-  ?
+
+  // 解除 Reset 後，若本拍開始新的讀取請求，
+  // 或先前的讀取位址尚未被接收，就持續維持 ARVALID。
+  io.axi.ar.valid := live && (start_read || ar_wait)
+
+  // AW 送寫入位址。新寫入開始，或位址還在等接收時，拉高 aw_valid。
+  io.axi.aw.valid := live && (start_write ||	aw_wait)
+
+  // W 送寫入資料。新寫入開始，或資料還在等接收時，拉高 WVALID。
+  io.axi.w.valid  := live && (start_write	|| w_wait)
+
+  // 三個判斷方是都一樣；這拍有寫入位址要送，但對方還沒(準備好)接收，下拍就繼續送。
+  // 存成1的條件：這拍有送讀取位址，但 AR 還沒接收
+  ar_wait         := io.axi.ar.valid && !io.axi.ar.ready
+
+  // 存成1的條件：這拍有送寫入位址，但 AW 還沒接收
+  aw_wait         := io.axi.aw.valid && !io.axi.aw.ready
+
+  // 存成1的條件：這拍有送寫入資料，但 W 還沒接收
+  w_wait          := io.axi.w.valid && !io.axi.w.ready
+
   if (mutant.contains("drop-awvalid")) when(!start_write)(io.axi.aw.valid := false.B)
 
   io.axi.r.ready := true.B
@@ -121,10 +141,16 @@ class Axi4LiteMaster(holdsRequest: Boolean = false, mutant: Option[String] = Non
   // channel is valid (`answered`). `error` tells the core that the access failed, for every
   // response code that means failure, on the channel that belongs to the transaction (AMBA
   // AXI4-Lite spec §A3.4.4, "Read and write response structure"; handout §T5.1).
-  val resp = ?
+
+  // 寫入為true，取 B 通道的回覆碼；寫入為false，讀取取 R 通道的回覆碼。
+  val resp = Mux(is_write, io.axi.b.bits.resp, io.axi.r.bits.resp)
   io.core.resp.valid      := answered
   io.core.resp.bits.rdata := io.axi.r.bits.data
-  io.core.resp.bits.error := ?
+
+  // AXI 回覆碼有 2 個位元。bit 1 是最高位，可直接用來判斷存取是否失敗。
+  // OKAY = 00，bit 1 為 0。SLVERR = 10、DECERR = 11，bit 1 都為 1。
+  // CPU 在 io.core.resp.valid 為 true 時讀取這個錯誤旗標。
+  io.core.resp.bits.error := resp =/= Axi4Lite.Resp.Okay.U
 }
 
 /** The names that [[Axi4LiteMaster]] knows. */

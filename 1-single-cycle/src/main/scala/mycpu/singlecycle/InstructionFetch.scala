@@ -7,6 +7,7 @@ package mycpu.singlecycle
 import chisel3._
 import chisel3.util._
 
+// Instruction Fetch：這一拍讀哪條指令，下一拍又該讀哪條？
 /** Instruction fetch: the program counter and the instruction port.
   *
   * The instruction memory answers in the cycle of the request (bootcamp `riscv.MemPort`, as the
@@ -37,8 +38,14 @@ class InstructionFetch(resetPc: Long) extends Module {
     val fetch_fault = Output(Bool())
   })
 
+  // 建立一個32 bits暫存器。reset時，存入"resetPC"。之後每拍取只模組都可以把目前的位址送給指令記憶體
   val pc = RegInit(resetPc.U(32.W))
 
+  // io.active: CPU 可以取指時，讓 req.valid 有效
+  // io.imem.req.bits.addr: 告訴記憶體去 PC 讀
+  // io.imem.resp.valid: 記憶體這一拍有給回覆
+  // io.imem.resp.bits.rdata: 從該位址讀出的 32-bit 機器指令
+  // io.inst: 把機器指令送給後面的 Decode。若收到有效的錯誤回覆，`fetch_fault` 會亮起，`io.inst` 送出 0
   io.imem.req.valid      := io.active
   io.imem.req.bits.addr  := pc
   io.imem.req.bits.wdata := 0.U
@@ -53,7 +60,10 @@ class InstructionFetch(resetPc: Long) extends Module {
   // [CA26: Exercise 1.1] Next-PC selection and PC update
   // Contract: `next_pc` is the address of the instruction that follows the one at `pc` in program
   // order, whether or not it completes in this cycle. The PC register moves there only when the
-  // current instruction is done with: an instruction that waits for a device, or that halts the
+  // current instruction is done with:nano +58 1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scalanano +58 1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala an instruction that waits for a device, or that halts the
   // core, must find the PC unchanged in the next cycle (bootcamp 5.4; handout §T1.1).
-  ?
+  io.next_pc    := Mux(io.redirect.valid, io.redirect.bits, io.pc_plus4)
+  when(io.commit){
+    pc := io.next_pc
+  }
 }

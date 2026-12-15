@@ -64,7 +64,23 @@ class Axi4LiteReadChannel(syncData: Boolean) extends Module {
     // `RREADY` can put any number of cycles later. With no wait states, the memory delivers one
     // word per cycle to a master that keeps `RREADY` high (`Axi4LiteRamSpec` counts the cycles;
     // handout §T5.4; bootcamp 2.4).
-    ?
+
+    // 5.4 RAM 只把資料送出一拍，怎麼讓 AXI 等到對方收下？
+
+    // io.data:RAM 這拍給出的資料。
+    // fresh:表示 io.data 這拍正好有效。它是延後一拍的 io.ar.fire，和同步 RAM 的讀取時間對齊。
+    // kept:用來存下讀出的資料，供後續等待時使用。
+    // io.r.bits.data:AXI 回覆通道上的資料，也就是 RDATA。
+
+    // RAM 給出有效資料時(fresh)，把這個值存下來，供後續等待回覆時使用。
+    // 等到下一拍，即使 RAM 的輸出不再有效，kept 仍然留著那筆資料。
+    when(fresh){
+      kept := io.data
+    }
+    // 新資料到達(fresh = true)的那拍直接送出io.data，之後用存下來的資料維持回覆。
+    // 若新資料尚未到(回覆還在等握手)，則持續傳送同一筆資料
+    io.r.bits.data := Mux(fresh, io.data, kept)
+
   } else {
     io.r.bits.data := RegEnable(io.data, io.ar.fire)
   }

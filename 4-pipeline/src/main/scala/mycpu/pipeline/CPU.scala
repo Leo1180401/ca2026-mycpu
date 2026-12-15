@@ -213,7 +213,12 @@ class CPU(
   // variants table of the handout says where each variant needs a branch's operands, and what
   // `HazardUnit` waits for; `no_result` is a source that never matches. MEM/WB always reaches ID,
   // through `forwarded` (handout §T4.3).
-  val id_from_mem = ?
+
+  // EarlyBranch 在 ID 就要比較分支的操作數，或計算 JALR 的跳躍位址。
+  // 因此讓 ID 可以從 EX/MEM 取得較早指令的結果。
+  // 其他版本傳入 valid = false 的 no_result，關閉 EX/MEM 到 ID 這一路。
+  val id_from_mem = if(early) mem_fwd else no_result
+
   val id_rs1      = forwarded(d.rs1, regs.io.rs1Data, id_from_mem)
   val id_rs2      = forwarded(d.rs2, regs.io.rs2Data, id_from_mem)
 
@@ -268,7 +273,34 @@ class CPU(
   // that a trap removes from EX (its own interrupt, or an older instruction's exception) leaves
   // no division behind; it is fetched again and divides from the beginning. Mind which signals
   // `kill` may depend on (handout §T4.4).
-  ?
+
+  // 4.7 把多週期除法器接進 EX，第二章已經做好除法器。
+  // 4.7 要處理的是管線上的兩個問題：同一條除法指令留在 EX 好幾拍，怎麼確保只算一次？如果它算到一半被中斷取消，又要怎麼立刻停止？
+
+  // ex.valid 表示 EX 階段目前有一條有效指令。
+  // Execute 內部會再檢查指令是不是除法，符合時才向除法器提出請求。
+  // 除法器運算期間，EX 可以持續保持 valid。除法器此時的 req.ready 為 false，
+  // 所以同一筆請求在運算期間只會被接受一次。
+  //
+  // 除法器算完時，結果只會有效一拍。如果 MEM 還有較早的指令，
+  // 這條除法暫時無法離開 EX，CPU 就把結果存到 div_value，並設好 div_held。
+  // 此時除法器接下來會回到閒置，所以用 !div_held 關掉 valid，
+  // 避免仍留在 EX 的同一條除法被當成新請求，再算一次。
+  // 等 MEM 可以接收時，管線會用 div_held 判定運算已完成，
+  // 再把 div_value 裡保存的結果送往 MEM。
+  execute.io.valid    := ex.valid && !div_held
+
+
+  // trap 涵蓋 CPU 接受中斷，以及 MEM 階段較早的指令發生例外。
+  // 如果 EX 裡的除法因此被取消，除法器也要在同一拍放棄正在進行的運算。
+  // kill 的優先權較高。即使 valid 同一拍為真，除法器也會擋住新請求，
+  // 並取消這拍原本可能送出的回覆。日後 CPU 再執行那條除法時，會從頭計算。
+  //
+  // kill 直接接 trap，讓取消的決定獨立於 execute.io.done。
+  // 因為 kill 本身會影響除法器的回覆是否有效，若再從 done 回頭控制 kill，
+  // 就會形成組合迴路。
+  execute.io.kill     := trap
+
   execute.io.pc       := e.pc
   execute.io.decoded  := e.d
   execute.io.m        := e.m
@@ -383,7 +415,35 @@ class CPU(
   // that waits), and with which `mip`. A WFI that is reached with an interrupt due is preceded by
   // it; one that waits retires when it wakes, and the interrupt is taken after it (the WFI rules
   // of 3-csr-trap/README.md, "Interrupts and WFI"; Privileged spec §3.3.3; handout §T4.4).
-  ?
+
+  // 4.6 中斷應該在哪一條指令前切入？
+  // 4.5 已經把 take_interrupt 接到 trap。
+  // 4.6 要決定的是：中斷雖然來了，CPU 這一拍可以接受嗎？
+
+  // CSR 已判定有允許接受的中斷，而且 MEM 沒有一條先前已開始等待的指令，
+  // CPU 才能在這拍接受中斷。
+  // 如果 MEM 正在等資料埠回覆，或 wfi 已經開始等喚醒，
+  // 先讓目前這條指令結束，再到下一個指令邊界重新判斷中斷。
+  take_interrupt  := csr.io.irq.valid && !mem_waiting
+
+  // MEM 裡有有效指令，且這拍既沒有完成，也沒有因 trap 被取消，
+  // 代表同一條指令下一拍還會留在 MEM 等待。
+  // 指令完成、被取消，或者 MEM 是空拍時，等待標記就會清除。
+  // 宣告一個新的組合邏輯訊號，計算下一拍是否仍需等待。
+  val waitingNext  = mem.valid && !completes && !trap
+
+  // 將計算結果接到已經宣告好的暫存器，於時鐘邊緣更新。
+  mem_waiting     := waitingNext
+
+
+  // mem_waiting 是目前這拍的暫存器值，waitingNext 是下一拍要存的值。
+  // 目前沒有等待、下一拍需要等待，表示這拍是開始等待的第一拍。
+  // 在這個時鐘邊緣存下當時的 mip，也就是 Machine Interrupt Pending。
+  // 等待期間保留這份快照，讓指令最後的執行紀錄能反映
+  // CPU 當初決定讓它繼續執行時的中斷狀態。
+  when(!mem_waiting && waitingNext){
+    mem_mip       := csr.io.mip
+  }
 
   // [CA26: Exercise 4.5] The commit stage: trap or commit
   // Contract: drive `completes`, `trap`, `commit` and `mem_free` (see their comments where they
@@ -393,7 +453,40 @@ class CPU(
   // MEM, never earlier; an instruction that traps neither commits nor goes on to WB. MEM can take
   // the next instruction when it is empty or its instruction leaves in this cycle, also by a trap
   // (handout §T4.4).
-  ?
+
+  // 4.5 MEM 階段決定這條指令要等待、提交，還是進入 trap。
+  // 4.4 控制的是 ID 裡的指令能不能進 EX。
+  // 4.5 往後走到 MEM，處理的是管線裡最早、尚未提交的指令。到了這裡，CPU 要確認它的工作是否做完，以及它的結果能不能正式生效。
+
+  // completes: MEM 裡有一條有效指令，而且這拍已經等到它需要的回覆或喚醒了嗎？
+  // trap: 這拍要接受中斷，或處理 MEM 指令的例外嗎？
+  // commit: 這條指令能正常提交，讓它的結果正式生效嗎？
+  // mem_free: 目前的 MEM 槽位是空的，或這條指令會在這拍離開、讓出槽位嗎？
+  // completes 和 commit比較: 假設 lw 收到資料埠的回覆，但回覆說位址無法存取。此時 CPU 已經等到回覆，所以這條指令可以結束等待。
+  // 接下來它會進入 trap，commit 為假，目的暫存器也不會寫回。這就是為什麼程式要用兩條訊號，分開表達「等完了」和「成功提交」。
+
+  // 如果資料請求先前已被接受，直接等這筆請求的回覆。
+  // 其他情況由 MemoryAccess 判斷資料端是否還需要等待。
+  val dataDone = Mux(req_sent, io.dmem.resp.valid, memory.io.done)
+
+  // 一般指令直接通過這項檢查；wfi 要等到 wake 為真才通過。
+  val wfiDone  = !mm.sys.wfi || wake
+
+  // MEM 有有效指令，且資料端與 wfi 的等待條件都已解除，這拍就完成。
+  // 例如 lw 收到錯誤回覆，也算等完了，接下來由 trap 處理錯誤。
+  completes    := mem.valid && dataDone && wfiDone
+
+  // 中斷由 take_interrupt 決定，可以在 MEM 是空拍時發生。
+  // MEM 指令自己的例外，等到這條指令完成的那拍才處理。
+  trap         := take_interrupt || (exception.valid && completes)
+
+  // 指令已完成，且這拍沒有 trap，才允許它正常提交。
+  commit       := completes && !trap
+
+  // MEM 本來就空，或目前的指令因 trap 被取消、因 commit 而離開，
+  // 這拍就能騰出槽位。如果有 trap，4.3 的 flush 會優先清掉較年輕的指令。
+  mem_free     := !mem.valid || trap ||commit
+
   mret_commit := commit && mm.sys.mret
 
   csr.io.trap.interrupt := take_interrupt
@@ -463,7 +556,28 @@ class CPU(
   // instruction leaves ID while one that serializes has not committed. The stage registers'
   // `serializing` fields say what EX and MEM hold; an instruction in WB has committed
   // (Privileged spec §2.1 for the order of CSR accesses; handout §T4.5).
-  ?
+
+  // 4.4 在 ID 階段控制「指令可以什麼時候進 EX」
+  // 平常 pipeline 會讓多條指令重疊執行，例如第一條在 MEM、第二條在 EX、第三條在 ID。
+  // 但作業對 "CSR 指令"、"mret"、"wfi"、"fence.i" 加了一條規則："自己先等前面的指令提交。自己開始執行後，後面的指令也要等到自己提交。"
+  // A.K.A 序列化；平常指令能重疊執行(pipeline)，遇到需要序列化的指令時，CPU 先讓前面的工作完成，再讓這條指令執行，最後放行後面的指令。
+
+  // 標記 ID 裡的指令是否需要序列化。
+  // CSR、mret、wfi、fence.i 都要先等較早的指令提交，
+  // 並讓較晚的指令等到自己提交後再前進。
+  serializing   := sys.csr || sys.mret || sys.wfi || fencei
+
+  // serial_wait: 我自己需要序列化，而且前面還有指令沒提交嗎？
+  // ID 裡這條指令需要序列化，而 EX 或 MEM 還有有效指令時，讓它留在 ID。
+  // 等 EX 和 MEM 都空了才通過這項檢查。WB 的指令已在 MEM 提交。
+  serial_wait   := (ex.valid || mem.valid) && serializing
+
+  // behind_serial: 「在我前面的 EX 或 MEM 裡，有沒有一條有效的序列化指令？」
+  // EX 或 MEM 只要有一條有效的序列化指令，就讓後面的指令留在 ID。
+  // 每個階段都要同時檢查 valid 和 serializing，因為空拍可能保留舊的標記。
+  behind_serial := (ex.valid && e.serializing) || (mem.valid && mm.serializing)
+
+
   id_issue := head.valid && ex_free && !hazard.io.stall && !serial_wait && !behind_serial && !flush_id_ex
   // a cycle that ID would lose to serialization anyway is not one lost to a data hazard
   id_bubble := Mux(
@@ -499,7 +613,19 @@ class CPU(
   // which the serialization of exercise 4.4 provides, and what the fetch unit holds or has
   // requested may be stale: the instructions after the fence.i are fetched again (Unprivileged
   // spec, "Zifencei"; T4-07; handout §T4.7).
-  ?
+
+  // 4.3 決定「如果 ID 讓取指方向改變，IF 要從哪個位址重新開始」。
+
+  // id_issue :「ID 裡這條指令，這拍可以送進 EX 嗎？」
+  // fencei   : 回答「這是哪條指令」
+  // 上述兩個都為真，fence.i 才會在這一拍要求 IF 丟掉舊的預取結果，重新讀取後面的指令。
+
+  // ID 裡是 fence.i，而且這拍可以離開 ID，才通知 IF 重新取指。
+  id_fencei := fencei && id_issue
+
+  // fence.i 從自己後面那條指令重新取(head.bits.pc + 4.U)；ID 判定的跳躍則使用跳躍目標(id_branch.bits)。
+  id_target := Mux(id_fencei, head.bits.pc + 4.U, id_branch.bits)
+
   val halt        = trap || mret_commit // every younger instruction is canceled
   val id_redirect = Wire(Bool())        // ID redirects the fetch unit: a branch resolved there, or a fence.i
   // [CA26: Exercise 4.3] Flushes and redirects, FENCE.I included
@@ -509,7 +635,42 @@ class CPU(
   // MEM, a taken branch or jump in EX, one resolved in ID and a fence.i each cancel exactly the
   // instructions younger than themselves, wherever those are, and the fetch goes on from the new
   // address (`id_target` for ID's). An older stage's redirect wins (handout §T4.4).
-  ?
+
+  // 4.3 :取消已經進入管線的錯路指令，以及通知 IF 準備重新取指
+  // 假設 beq 在 EX 確定要跳，而 ID 裡已經有一條沿著舊路徑取來的 sw。
+  // 即使 IF 下一拍開始抓正確的目標，管線裡那條 sw 還是得清掉，否則它會繼續往 MEM 走，最後真的寫入記憶體。
+  // PipelineFlush 決定哪些管線暫存器要清空
+
+  // Module(flushUnit()) 把 Bootcamp 已經做好的 PipelineFlush 放進 CPU。
+  // 它接收 EX 有沒有跳轉和 MEM 端有沒有 trap 或 mret，然後算出哪些暫存器下一拍該放入空拍。
+
+  // CPU 把 EX 跳轉和 MEM 端的清除事件送進子模組。
+  flush.io.redirect       := ex_redirect
+  flush.io.halt           := halt
+
+  // 子模組算出清除訊號，再送到 CPU 的管線暫存器。
+  flush_id_ex             := flush.io.flushIdEx
+  flush_ex_mem            := flush.io.flushExMem
+
+  // ID 的跳轉或 fence.i 只需要通知取指端。
+  id_redirect             := id_taken || id_fencei
+
+  // EX 或 MEM 要求清除取指路徑，或者 ID 發生跳轉、fence.i，
+  // 都需要通知 Fetch Unit 重新取指。
+  fetch.io.redirect.valid := flush.io.flushIfId || id_redirect
+
+  // 根據指令的新舊順序決定重新取指的目標位址。
+  // 優先順序為 Trap > MRET > EX redirect > ID redirect。
+  fetch.io.redirect.bits := Mux(
+    trap,
+    csr.io.trap.handler_pc,
+    Mux(
+      mret_commit,
+      csr.io.mret.pc,
+      Mux(ex_redirect, ex_target, id_target)
+    )
+  )
+
 
   // ======== the counters' view of the cycle (T3-04)
   val status = classifier.io.status

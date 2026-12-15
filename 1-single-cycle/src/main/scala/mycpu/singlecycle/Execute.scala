@@ -8,6 +8,7 @@ import chisel3._
 import chisel3.util._
 import riscv.{ASel, AluOp, BSel}
 
+// Execute：這條指令要跳嗎？目標位址可以取指嗎？
 /** Execute: the ALU and the control-transfer decision.
   *
   * The ALU is the student's own from bootcamp 5.2 and the comparator is the one from bootcamp
@@ -66,7 +67,20 @@ class Execute(mutant: Option[String] = None) extends Module {
   // of the branches, and says which instruction raises an instruction-address-misaligned
   // exception and in which case ("Control Transfer Instructions"): `target_misaligned` is that
   // exception. An instruction that raises it passes control nowhere (bootcamp 5.4; handout §T1.3).
-  ?
+
+  // transfers：這條指令是否要求跳轉？ d.jal、d.jalr 是 Decoder 給的旗標。條件分支則要同時確認 d.branch 和 branch_unit.io.taken。
+  transfers := d.jal || d.jalr || (d.branch && branch_unit.io.taken)
+
+  // target：最終目標是多少？ alu.io.out(31, 1) 取出 ALU 結果的高 31 bits，Cat(..., 0.U(1.W)) 在最右邊接上一個 0，所以只清除 bit 0。Mux 只讓 jalr 使用這個版本，其他指令直接用 ALU 結果。
+  val target = Mux(d.jalr, Cat(alu.io.out(31, 1), 0.U(1.W)), alu.io.out)
+
+  // misaligned：位址有沒有對齊4 bytes？ target(1, 0) 取最低兩位，=/= 是 Chisel 的硬體「不等於」。只要最低兩位和 00 不同，misaligned 就為真。
+  val misaligned = target(1, 0) =/= 0.U
+
+  // 最後三行：把結果交給 CPU。 有跳轉且對齊，才讓 redirect.valid 為真，Fetch 就能使用 redirect.bits。有跳轉但不對齊，就把 target_misaligned 拉高，讓 CPU 停機。redirect.bits 可以接著 target，Fetch 會用 .valid 判斷這筆位址是否可用。
+  io.target_misaligned := transfers && misaligned
+  io.redirect.valid    := transfers && !misaligned
+  io.redirect.bits     := target
 }
 
 object Execute {

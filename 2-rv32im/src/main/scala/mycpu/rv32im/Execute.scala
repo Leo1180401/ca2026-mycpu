@@ -99,7 +99,16 @@ class Execute(divLatency: Int = Divider.DIV_LATENCY, mutant: Option[String] = No
   divider.io.kill              := io.kill
 
   divider.io.req.valid := io.valid && io.m.div
-  io.done := !io.m.div || divider.io.req.ready
+
+  // 原來為"io.done := !io.m.div || divider.io.req.ready"
+  // 第0拍進來時(除法器有空)，io.m.div = true，所以 !io.m.div 是 false，所以是false || true = true，CPU會誤以為除法已經完成
+
+  // 改成"io.done := !io.m.div || divider.io.resp.valid"後
+  // 改完會算出 false || false，CPU 繼續等。等到 resp.valid 變成 true 的那一拍，io.done 才會變成 true，CPU 才能使用結果。
+  // 非除法指令則仍然由 !io.m.div 讓 Execute 當拍完成。
+  io.done := !io.m.div || divider.io.resp.valid
+
+  // NoDivStall 是測試刻意啟用的錯誤版本，用來驗證測試能抓到「除法還在算，CPU 就先往下走」。
   if (mutant.contains(Execute.NoDivStall)) io.done := true.B
 
   // [CA26: Exercise 2.1] The rows of the decode table, and the result of the execute stage
@@ -107,7 +116,11 @@ class Execute(divLatency: Int = Divider.DIV_LATENCY, mutant: Option[String] = No
   // ALU, the multiplier or the divider as the source (`m.rd_source`, see `ControlSignals` for
   // when the field means something). For the other instructions `result` is not used, and
   // `alu_result` above is not affected by this choice (bootcamp 5.3; handout §T2.5).
-  io.result := ?
+  io.result := MuxLookup(io.m.rd_source, 0.U(32.W))(Seq(
+    ResultSource.Alu ->	base.io.alu_result,
+    ResultSource.Mul -> multiplier.io.result,
+    ResultSource.Div ->	divider.io.resp.bits
+  ))
 }
 
 object Execute {

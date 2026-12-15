@@ -170,7 +170,21 @@ object Decode {
     // the instruction is (`load`, `store`, `branch`, `jal`, `jalr`, `ecall`, `ebreak`), whether
     // it writes `rd`, and from where (`writes`). A kind that only moves the pc on sets nothing
     // (bootcamp 5.1 for the instruction formats, 5.3 for `Kind`; handout §T2.1).
-    val rows: Seq[(Kind.Type, ControlRow)] = ?
+
+    // 依照 Bootcamp 解碼出的 Kind，補上 T2 資料路徑需要的控制訊號。
+    // alu 保留原本的 ALU 操作、立即數格式與運算元選擇；copy 只改指定的欄位。
+    // writes 同時設定 rdWrite 和 rdSource，告訴寫回端要寫 rd、以及值從哪裡來。
+    val rows: Seq[(Kind.Type, ControlRow)] = Seq(
+      Kind.Store  -> alu.copy(store = true),
+      Kind.Load   -> writes(ResultSource.Load).copy(load = true),
+      Kind.Alu    -> writes(ResultSource.Alu),
+      Kind.Branch -> alu.copy(branch = true),
+      Kind.Jal    -> writes(ResultSource.Link).copy(jal = true),
+      Kind.Jalr   -> writes(ResultSource.Link).copy(jalr = true),
+      Kind.Ecall  -> alu.copy(ecall = true),
+      Kind.Ebreak -> alu.copy(ebreak = true),
+      Kind.Fence  -> alu
+    )
     // collectFirst would hide a second row of a kind behind the first one
     require(rows.map(_._1.litValue).distinct.size == rows.size, "a kind has two control rows")
     rows
@@ -203,14 +217,29 @@ object Decode {
   // any registers. A word that differs in a fixed bit of the encoding must not match, or an
   // illegal word becomes legal (Unprivileged spec, "M" extension and the instruction listings;
   // bootcamp 5.3 for `BitPat`; handout §T2.1).
-  private def mPattern(funct3: Int): BitPat = ?
+
+  // 為已辨認出的 "M" 指令建立控制列。
+  // rdWrite 標記這條指令會產生寫回結果，rdSource 指定從乘法器或除法器取值。
+  // mulOp 和 divOp 保留呼叫端傳入的 op，讓運算單元知道要做哪一種運算。
+  // 例如 DIVU 和 REMU 都從除法器取值，但 divOp 分別要求無號商和無號餘數。
+
+  // 由高位到低位拼出 32-bit 指令樣式：funct7、rs2、rs1、funct3、rd、opcode。
+  // 固定 opcode 和 funct7 以辨認 M 擴充指令，再用 3-bit funct3 區分 MUL、DIV、REM 等運算。
+  // any(10) 涵蓋 rs2 和 rs1，any(5) 涵蓋 rd，讓同一種運算能匹配任意暫存器組合。
+  private def mPattern(funct3: Int): BitPat = BitPat("b0000001") ## any(10) ## BitPat(funct3.U(3.W)) ## any(5) ## BitPat("b0110011")
 
   // [CA26: Exercise 2.1] The rows of the decode table, and the result of the execute stage
   // Contract: the rows of a multiplication and of a division. Both write `rd`; the operands
   // are the two registers, which reach the multiplier and the divider directly, not through
   // the ALU (bootcamp 5.3 for don't-care fields; handout §T2.1).
-  private def mulRow(op: MulOp.Type): ControlRow = ?
-  private def divRow(op: DivOp.Type): ControlRow = ?
+
+  // 建立乘法指令的控制列。mulOp 指定乘法器要做哪一種運算，
+  // rdWrite 啟用寫回，rdSource 指定從乘法器取結果。
+  private def mulRow(op: MulOp.Type): ControlRow = ControlRow(rdWrite = true, rdSource = Some(ResultSource.Mul), mulOp = Some(op))
+
+  // 建立除法與餘數指令的控制列。divOp 指定要算商或餘數，以及有號或無號，
+  // rdWrite 啟用寫回，rdSource 指定從除法器取結果。
+  private def divRow(op: DivOp.Type): ControlRow = ControlRow(rdWrite = true, rdSource = Some(ResultSource.Div), divOp = Some(op))
 
   /** The eight M instructions. */
   def m: Seq[DecodeEntry] = mNames.zipWithIndex.map { case (name, funct3) =>
