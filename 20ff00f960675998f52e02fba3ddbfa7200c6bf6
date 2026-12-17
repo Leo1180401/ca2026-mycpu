@@ -1,0 +1,57 @@
+{
+ "schema": 2,
+ "student": "Q36151100",
+ "email": "leo1180401@gmail.com",
+ "head": "20ff00f960675998f52e02fba3ddbfa7200c6bf6",
+ "base": "f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594",
+ "upstream": "f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594",
+ "files": [
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/DataBus.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/Execute.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionDecode.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/WriteBack.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Multiplier.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CPU.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/Clint.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/CPU.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Fetch.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Hazard.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Stage.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteChecker.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteMaster.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteSlave.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteXbar.scala",
+  "5-soc/src/main/scala/mycpu/soc/Vga.scala",
+  "software/programs/quiz-arith/routines.S",
+  "software/programs/quiz-enc/routines.S",
+  "software/programs/quiz-nn/routines.S",
+  "software/programs/quiz-sine/routines.S"
+ ],
+ "change_sha256": "e5edf30fa3382a38e37f56450145d879a8c0a6217120f9f93ac7967ee65d9eea",
+ "questions": [
+  {
+   "file": "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+   "line": 256,
+   "exercise": "2.5",
+   "quote": "        when(io.req.fire) {",
+   "prompt": "Give one input for which this line matters and the value it produces then. Which test or program of the task fails if the line is wrong, and how?",
+   "answer": "Input: first = Division(\"rem\", -1000000007, 12345), a normal request.\nTest: \"show ready, busy and the response in the cycles the handshake defines\".\nIn Divider, when req.fire in Idle, state := DivState.Setup, so in cycle 1\nready = (state === Idle) && !kill is false and busy = (state =/= Idle) is true.\nIf the divider stayed Idle after the clock step, cycle 1 would show\nready = true and busy = false, so the test fails first at\n\"cycle 1: req.ready\" (expectCycle checks req.ready before busy)."
+  },
+  {
+   "file": "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+   "line": 242,
+   "exercise": "2.1",
+   "quote": "  private def divRow(op: DivOp.Type): ControlRow = ControlRow(rdWrite = true, rdSource = Some(ResultSource.Div), divOp = Some(op))",
+   "prompt": "What does this line decide, and in which clock cycle does its value matter? Name a signal that reads it.",
+   "answer": "The line: private def divRow(op: DivOp.Type): ControlRow = ControlRow(rdWrite = true, rdSource = Some(ResultSource.Div), divOp = Some(op))\n\nWhat it decides: divRow(op) builds the control row for the four division instructions (div, divu, rem, remu). rdWrite = true makes the result get written back to rd. rdSource = Some(ResultSource.Div) says the written value comes from the divider. divOp = Some(op) tells the divider which of the four operations to perform. In m, it is used when funct3 >= 4, with DivOp.all(funct3 - 4), and the row is paired with mPattern(funct3) in a DecodeEntry.\n\nIn which clock cycle its value matters: divRow itself runs when the hardware is elaborated, not in any clock cycle. The control row it produces becomes decode logic, so its value matters in the cycle in which the instruction is being decoded. The decoded divOp reaches the Divider in the cycle of req.fire, where the Divider stores it in its register op, and that register is used from the Setup cycle until the response.\n\nA signal that reads it: the Divider reads divOp through io.req.bits.op in when(io.req.fire) { op := io.req.bits.op }, and the stored op then feeds is_signed and wants_remainder. rdWrite is read by the register file's write enable, and ResultSource.Div is read by the write-back mux."
+  }
+ ],
+ "answered_at": "2026-12-17T18:05:16+0800"
+}
