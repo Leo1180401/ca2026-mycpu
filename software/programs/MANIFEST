@@ -46,3 +46,4 @@ quiz-nn    user     T1
 quiz-enc   user     T1
 irqtrap-div privileged T3
 perf-window privileged T3
+load-address user T4
