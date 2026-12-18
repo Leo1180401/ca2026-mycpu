@@ -409,20 +409,22 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // order; §3.1.6.1 for the global enable; §3.3.3 for what ends a WFI; handout §T3.3).
 
   // 每個中斷來源都要同時「正在請求」和「個別允許」。
-  val pendingEnabled = mip & mie
-  val hasPending     = pendingEnabled.orR
+  val meiPendingEnabled = mip(Mei) && mie(Mei)
+  val msiPendingEnabled = mip(Msi) && mie(Msi)
+  val mtiPendingEnabled = mip(Mti) && mie(Mti)
+  val hasPending = meiPendingEnabled || msiPendingEnabled || mtiPendingEnabled
 
   // WFI 只需要有符合條件的來源，就可以結束等待。
-  io.irq.wake       := hasPending
+  io.irq.wake := hasPending
 
   // CPU 要接受中斷，還需要開啟全域中斷開關。
-  io.irq.valid      := hasPending && mstatus_mie
+  io.irq.valid := hasPending && mstatus_mie
 
   // MuxCase 選第一個成立的條件，依優先順序排列。
   irq_cause := MuxCase(0.U(4.W), Seq(
-    pendingEnabled(Mei) -> Mei.U(4.W),     // 外部中斷，代碼 11
-    pendingEnabled(Msi) -> Msi.U(4.W),     // 軟體中斷，代碼 3
-    pendingEnabled(Mti) -> Mti.U(4.W)      // 計時器中斷，代碼 7
+    meiPendingEnabled -> Mei.U(4.W), // 外部中斷，代碼 11
+    msiPendingEnabled -> Msi.U(4.W), // 軟體中斷，代碼 3
+    mtiPendingEnabled -> Mti.U(4.W)  // 計時器中斷，代碼 7
   ))
 
   io.irq.cause      := irq_cause
