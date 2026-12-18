@@ -45,3 +45,4 @@ quiz-sine  user     T1
 quiz-nn    user     T1
 quiz-enc   user     T1
 irqtrap-div privileged T3
+perf-window privileged T3
