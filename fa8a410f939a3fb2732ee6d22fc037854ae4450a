@@ -1,0 +1,31 @@
+{
+ "schema": 2,
+ "student": "Q36151100",
+ "email": "leo1180401@gmail.com",
+ "head": "fa8a410f939a3fb2732ee6d22fc037854ae4450a",
+ "base": "20ff00f960675998f52e02fba3ddbfa7200c6bf6",
+ "upstream": "f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594",
+ "files": [
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala"
+ ],
+ "change_sha256": "1af3bd398734d6fe6feff5e77f6db37b4bd96979d869baf95bcbcd0088ad9f53",
+ "questions": [
+  {
+   "file": "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+   "line": 412,
+   "exercise": "3.3",
+   "quote": "  val meiPendingEnabled = mip(Mei) && mie(Mei)",
+   "prompt": "What does this line decide, and in which clock cycle does its value matter? Name a signal that reads it.",
+   "answer": "meiPendingEnabled is true when the machine external interrupt is pending\nin mip(Mei) and individually enabled in mie(Mei). It is combinational, so\nit matters in the current clock cycle, the same cycle in which mip(Mei)\nand mie(Mei) have those values. hasPending reads it and combines it\nwith the corresponding conditions for the software and timer interrupts.\nhasPending then drives io.irq.wake."
+  },
+  {
+   "file": "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+   "line": 418,
+   "exercise": "3.3",
+   "quote": "  io.irq.wake := hasPending",
+   "prompt": "Give one input for which this line matters and the value it produces then. Which test or program of the task fails if the line is wrong, and how?",
+   "answer": "Suppose the timer interrupt is pending and individually enabled:\nmip(Mti) = 1 and mie(Mti) = 1, with mstatus_mie = 0. Then hasPending\nis true, so io.irq.wake is true and WFI can finish. io.irq.valid\nremains false until the program re-enables global interrupts.\n\nThe irqtrap program tests this path by clearing mstatus.MIE before WFI\nand setting it again in the instruction after WFI. If io.irq.wake were\nincorrectly gated by mstatus_mie, the core would stay stuck at the\nfirst WFI even after the timer becomes pending. It would never reach\nthe instruction that re-enables interrupts, and the run would time out."
+  }
+ ],
+ "answered_at": "2026-12-18T16:28:44+0800"
+}
